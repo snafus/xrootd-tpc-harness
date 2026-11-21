@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 
-# The block-write test build with one thread for each stream
-# (XRD_TPC_EXP_THREADS): what happens to the threads when a pull ends, fails
-# or loses its client, and many pulls at once.
+# A multi-stream pull in blocks (http_multi.mode blocks), in which each stream
+# is a thread: what happens to the threads when a pull ends, fails or loses
+# its client, and many pulls at once.
 #
-# Skipped unless the XRootD in use is the block-write test build.
+# Skipped unless the XRootD in use has the mode.
 #
 # TPC_FULL_DIR  a directory on a file system too small for the test file
 #               (less than 256 MiB), for the test of storage that fills up.
@@ -19,8 +19,8 @@ readonly STREAMS=4
 setup() {
 	local bin
 	bin=$(dirname "$(command -v xrootd)")
-	grep -qs XRD_TPC_EXP_THREADS "$bin"/../lib64/libXrdHttpTPC-*.so "$bin"/../lib/libXrdHttpTPC-*.so ||
-		skip "not the block-write test build with threads"
+	grep -qs http_multi "$bin"/../lib64/libXrdHttpTPC-*.so "$bin"/../lib/libXrdHttpTPC-*.so ||
+		skip "this XRootD has no pull in blocks"
 	cd "$BATS_TEST_TMPDIR"
 	launch_source
 }
@@ -32,7 +32,7 @@ teardown() {
 # start_destination [CONFIGURATION]: blocks of 32 MiB, so that the test file is
 # 13 blocks, written 4 MiB at a time.
 start_destination() {
-	XRD_TPC_EXP_BLOCK_MIB=32 XRD_TPC_EXP_WRITE_MIB=4 XRD_TPC_EXP_THREADS=1 \
+	TPC_MODE=blocks TPC_BLOCK_SIZE="32m 32m" TPC_WRITE_SIZE=4m \
 		launch_destination "${1:-dst-cksrt.cfg}"
 }
 
@@ -107,6 +107,14 @@ baseline_threads() {
 	# The destination notices when it next sends a marker, every 5 s.
 	wait_for_threads "$baseline" 20 || fail "$(destination_threads) threads 20 s after the client left, $baseline before"
 	assert_destination_alive
+
+	# Nobody was told how the pull ended; the file is cut back to whole blocks
+	# all the same, and the log says what is left of it.
+	local left
+	left=$(stat -c %s "$(dst_file file_dst)")
+	((left < SIZE && left % (32 * MIB) == 0)) || fail "the file left has $left bytes"
+	grep -q "event=TRUNCATE,.*left=${left}, file_size=${SIZE}" "$BATS_TEST_TMPDIR/xrootd_dst.log" ||
+		fail "the log does not say what is left"
 
 	# and the server still serves a pull afterwards
 	pull_and_classify "/f/$((8 * MIB))/again" file_again $((8 * MIB)) "$STREAMS"

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 
 # The checksum that the destination computes while it writes (ofs.cksrt), for
-# whichever way of pulling the environment selects: the present model, block
-# writes (XRD_TPC_EXP_BLOCK_MIB), or block writes with one thread for each
-# stream (XRD_TPC_EXP_THREADS, XRD_TPC_EXP_WRITE_LOCK).
+# whichever way of pulling the environment selects: sequential, the default,
+# or in blocks with one thread for each stream (TPC_MODE=blocks).
 #
 # After each pull, and before anything asks the server for a checksum:
 #   - the checksum is stored with the file (extended attribute);
@@ -48,18 +47,18 @@ with open(sys.argv[1], "rb") as f:
 print("%08x" % value)' "$(dst_file "$1")"
 }
 
-# The log must show that the pull ran the way the environment asked for.
+# The log must show that the pull ran the way the environment asked for.  In
+# blocks mode a file of fewer than two blocks is pulled with one request.
 assert_mode() {
-	local streams=$1 log="$BATS_TEST_TMPDIR/xrootd_dst.log"
+	local size=$1 streams=$2 log="$BATS_TEST_TMPDIR/xrootd_dst.log"
 
 	((streams > 1)) || return 0
-	if [[ "${XRD_TPC_EXP_THREADS:-0}" == 1 && -n "${XRD_TPC_EXP_BLOCK_MIB:-}" ]]; then
-		grep -q "EXPERIMENT block writes.* threads=" "$log" || fail "the pull did not use threads"
-		grep -q "write_lock=${XRD_TPC_EXP_WRITE_LOCK:-1}" "$log" || fail "the write lock is not as asked"
-	elif [[ -n "${XRD_TPC_EXP_BLOCK_MIB:-}" && "${XRD_TPC_EXP_BLOCK_MIB}" != 0 ]]; then
-		grep -q "EXPERIMENT block writes" "$log" || fail "the pull did not use block writes"
-	else
-		! grep -q "EXPERIMENT block writes" "$log" || fail "the pull used block writes"
+	if blocks_mode && ((size > 32 * MIB)); then
+		# The log holds the pulls of the sizes before this one as well.
+		grep -q "event=MULTISTREAM_START,.*mode=blocks.*file_size=${size}\$" "$log" ||
+			fail "size $size: the pull was not in blocks"
+	elif ! blocks_mode; then
+		! grep -q "event=MULTISTREAM_START," "$log" || fail "size $size: the pull was in blocks"
 	fi
 }
 
@@ -70,7 +69,7 @@ checksum_after_pull() {
 	pull_and_classify "/f/${size}/${name}" "$name" "$size" "$streams"
 	[[ "$outcome" == success ]] || fail "size $size: the pull failed: $message"
 	[[ "$content" == ok ]] || fail "size $size: the file is wrong: $content"
-	assert_mode "$streams"
+	assert_mode "$size" "$streams"
 
 	# pull_and_classify looked for the record before it asked the server.
 	[[ "$checksum" != absent ]] || fail "size $size: no checksum was stored with the file"
@@ -141,6 +140,13 @@ after_failure() {
 	fi
 	reported=$(reported_adler32 "$name")
 	echo "# after the failure: a file of $left bytes of $size ($on_disk on disk), $state, a query gives '$reported'" >&3
+	# What is left is the beginning of the source, every byte of it: no hole.
+	# The sequential mode leaves what was written in order; the blocks mode
+	# cuts back to whole blocks.  Neither may leave the size of the source.
+	((left < size)) || fail "the file left has the size of the source"
+	if ((left > 0)); then
+		[[ "$(verify_file "$name" "$left")" == OK ]] || fail "the file left is not the beginning of the source"
+	fi
 	[[ "$reported" != "$(expected_adler32 "$size")" ]] || fail "a query gives the checksum of the source file"
 }
 
@@ -161,4 +167,22 @@ after_failure() {
 	[[ "$outcome" == failure ]] || fail "the pull did not fail: $message"
 	after_failure file_bad "$size"
 	grep -E "bytes missing at offset|checksum was not set" "$BATS_TEST_TMPDIR/xrootd_dst.log" | sed 's/^/# server: /' | cut -c1-200 >&3 || true
+}
+
+# A storage that is full takes part of a write, or none.  The checksum the
+# storage computes while it is written must not then be stored for content
+# the file does not have.
+@test "storage that fills up does not leave a checksum the file does not have" {
+	[[ -n "${TPC_FULL_DIR:-}" ]] || skip "TPC_FULL_DIR is not set"
+	local size=$((256 * MIB))
+
+	stop_servers
+	export TPC_DEST_DIR=$TPC_FULL_DIR
+	launch_source
+	launch_destination dst-cksrt.cfg
+	pull_and_classify "/f/${size}/t" file_full "$size" 4
+	[[ "$outcome" == failure ]] || fail "the pull did not fail: $message"
+	echo "# verdict: ${message:0:160}" >&3
+	after_failure file_full "$size"
+	grep -E "ofs_ck|TRUNCATE" "$BATS_TEST_TMPDIR/xrootd_dst.log" | sed 's/^/# server: /' | cut -c1-220 | head -4 >&3 || true
 }

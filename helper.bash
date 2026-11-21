@@ -46,12 +46,36 @@ dst_data_dir() {
 # Without an argument the destination runs with dst.cfg, or with real-time
 # checksums (dst-cksrt.cfg) when TPC_CHECKSUM is set.  Every pull that
 # succeeds is then also required to have stored the right checksum.
+#
+# TPC_MODE=blocks adds the directives that make the destination carry out a
+# multi-stream pull in blocks, one thread per stream, with blocks and writes
+# small enough for the test files: TPC_BLOCK_SIZE (default "32m 4g") and
+# TPC_WRITE_SIZE (default 4m).  TPC_MULTI holds further http_multi lines, one
+# per line.  A test can set these for one destination.
 launch_destination() {
+	local config
+
 	dst_config=${1:-dst.cfg}
 	[[ $# -gt 0 || -z "${TPC_CHECKSUM:-}" ]] || dst_config=dst-cksrt.cfg
 	mkdir -p "$BATS_TEST_TMPDIR/xrootd_dst" "$(dst_data_dir)"
 	give_to_server_user "$(dst_data_dir)"
-	DATA=$(dst_data_dir) PORT=$DST_PORT launch_xrootd "$dst_config" xrootd_dst
+
+	config=$dst_config
+	if [[ "${TPC_MODE:-}" == blocks || -n "${TPC_MULTI:-}" ]]; then
+		config="$BATS_TEST_TMPDIR/xrootd_dst.cfg"
+		cp "$BATS_TEST_DIRNAME/$dst_config" "$config"
+		if [[ "${TPC_MODE:-}" == blocks ]]; then
+			printf 'http_multi.mode blocks\nhttp_multi.block_size %s\nhttp_multi.write_size %s\n' \
+				"${TPC_BLOCK_SIZE:-32m 4g}" "${TPC_WRITE_SIZE:-4m}" >>"$config"
+		fi
+		[[ -z "${TPC_MULTI:-}" ]] || printf '%s\n' "$TPC_MULTI" >>"$config"
+	fi
+	DATA=$(dst_data_dir) PORT=$DST_PORT launch_xrootd "$config" xrootd_dst
+}
+
+# Whether the destination carries out multi-stream pulls in blocks.
+blocks_mode() {
+	[[ "${TPC_MODE:-}" == blocks ]]
 }
 
 # Whether the destination computes a checksum while it writes a file.

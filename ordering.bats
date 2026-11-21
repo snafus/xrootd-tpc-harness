@@ -76,6 +76,7 @@ done
 # limit is 32 ranges, and the file has 48.
 # bats test_tags=slow
 @test "streams run ahead of a slow first range by no more than the buffers allow" {
+	blocks_mode && skip "sequential mode only; blocks.bats has the run-ahead test of blocks mode"
 	local streams=2 ahead
 	local limit=$((16 * streams))
 

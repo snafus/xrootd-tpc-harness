@@ -35,11 +35,15 @@ launch_xrootd() {
 		give_to_server_user "$BATS_TEST_TMPDIR"
 	fi
 
+	# A configuration is a file of the harness, or a full path to one that a
+	# test has made.
+	[[ "$config" == /* ]] || config="$BATS_TEST_DIRNAME/$config"
+
 	# XROOTD_WRAPPER: a command to start xrootd under, for example
 	# "setarch x86_64 -R" for a build with the thread sanitizer.
 	# shellcheck disable=SC2086
 	(cd "$BATS_TEST_TMPDIR" && NAME=$name \
-		${XROOTD_WRAPPER:-} xrootd "${as[@]}" -b -c "$BATS_TEST_DIRNAME/$config" -l "$name.log" -s "$name.pid")
+		${XROOTD_WRAPPER:-} xrootd "${as[@]}" -b -c "$config" -l "$name.log" -s "$name.pid")
 
 	for _ in {1..200}; do
 		grep -qsE '^------ xrootd .* initialization completed' "$log" && return 0
