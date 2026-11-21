@@ -36,6 +36,9 @@ Faults are selected per request with query parameters of the source URL, e.g.
     fault=close       answer correctly but close the connection afterwards
     fault=proxied     answer a request for the whole file correctly, but with status
                       203 in place of 200, as a proxy that has changed the answer
+    fault=changed     answer correctly, but as if the file had changed since the
+                      other answers: what=etag (default), what=date (Last-Modified)
+                      or what=size (the total length in Content-Range)
     fault=shrink      HEAD reports <size>, GET serves a file by= bytes shorter
     fault=noclen      HEAD answers without Content-Length
 
@@ -51,6 +54,14 @@ Other paths:
                       a redirector sends a client to a data server
     /_stats           JSON log of every request served so far
     /_reset           forget the log and the fault counters
+
+Every answer with file content carries a strong ETag and a Last-Modified, the
+same for a given size.  ident= changes that for all answers of a URL:
+ident=weak (a weak ETag), ident=date (Last-Modified only), ident=none.
+
+pace=N sends every answer of a URL at N bytes per second, fault or not, so that
+a pull lasts long enough for a fault on one request to be met while the others
+are still running.
 
 Command line:
 
@@ -326,8 +337,30 @@ class Handler(BaseHTTPRequestHandler):
 
         length = end - start + 1 if size else 0
         headers = [("Accept-Ranges", "bytes"), ("Content-Length", str(length))]
+
+        # What identifies the version of the file: the same on every answer,
+        # unless this one is to look as if the file had changed.
+        ident = query.get("ident", "etag")
+        etag = "tpc-test-%d" % size
+        modified = "Thu, 01 Jan 2026 00:00:00 GMT"
+        total = size
+        if active and fault == "changed":
+            what = query.get("what", "etag")
+            if what == "etag":
+                etag += "-changed"
+            elif what == "date":
+                modified = "Fri, 02 Jan 2026 00:00:00 GMT"
+            elif what == "size":
+                total = size + 1
+        if ident == "etag":
+            headers.append(("ETag", '"%s"' % etag))
+        elif ident == "weak":
+            headers.append(("ETag", 'W/"%s"' % etag))
+        if ident != "none":
+            headers.append(("Last-Modified", modified))
+
         if ranged:
-            headers.append(("Content-Range", "bytes %d-%d/%d" % (start, end, size)))
+            headers.append(("Content-Range", "bytes %d-%d/%d" % (start, end, total)))
         if active and fault == "close":
             headers.append(("Connection", "close"))
             self.close_connection = True
@@ -351,7 +384,8 @@ class Handler(BaseHTTPRequestHandler):
         limit = None
         if active and fault in ("drop", "stall"):
             limit = int(query.get("after", 0))
-        rate = float(query.get("rate", 0)) if active and fault == "slow" else 0.0
+        # pace= slows every answer of the URL; the fault "slow" one of them.
+        rate = float(query.get("rate", 0)) if active and fault == "slow" else float(query.get("pace", 0))
         flip = int(query["at"]) if active and fault == "corrupt" and "at" in query else None
         began = time.time()
 
