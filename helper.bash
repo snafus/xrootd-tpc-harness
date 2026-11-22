@@ -50,8 +50,10 @@ dst_data_dir() {
 # TPC_MODE=blocks adds the directives that make the destination carry out a
 # multi-stream pull in blocks, one thread per stream, with blocks and writes
 # small enough for the test files: TPC_BLOCK_SIZE (default "32m 4g") and
-# TPC_WRITE_SIZE (default 4m).  TPC_MULTI holds further http_multi lines, one
-# per line.  A test can set these for one destination.
+# TPC_WRITE_SIZE (default 4m).  TPC_RETRY, if set, is the value of
+# http_multi.retry: "1" turns the retry of a block off, for a test of what a
+# failure does.  TPC_MULTI holds further http_multi lines, one per line.  A
+# test can set these for one destination.
 launch_destination() {
 	local config
 
@@ -67,6 +69,7 @@ launch_destination() {
 		if [[ "${TPC_MODE:-}" == blocks ]]; then
 			printf 'http_multi.mode blocks\nhttp_multi.block_size %s\nhttp_multi.write_size %s\n' \
 				"${TPC_BLOCK_SIZE:-32m 4g}" "${TPC_WRITE_SIZE:-4m}" >>"$config"
+			[[ -z "${TPC_RETRY:-}" ]] || printf 'http_multi.retry %s\n' "$TPC_RETRY" >>"$config"
 		fi
 		[[ -z "${TPC_MULTI:-}" ]] || printf '%s\n' "$TPC_MULTI" >>"$config"
 	fi
@@ -76,6 +79,58 @@ launch_destination() {
 # Whether the destination carries out multi-stream pulls in blocks.
 blocks_mode() {
 	[[ "${TPC_MODE:-}" == blocks ]]
+}
+
+# start_blocks [HTTP_MULTI LINES]: a destination in blocks mode with blocks of
+# exactly 32 MiB, written 4 MiB at a time.
+start_blocks() {
+	TPC_MODE=blocks TPC_BLOCK_SIZE="32m 32m" TPC_WRITE_SIZE=4m TPC_MULTI=${1:-} launch_destination
+}
+
+# Skip the test unless the XRootD in use has the pull in blocks.
+require_blocks_mode() {
+	local bin
+	bin=$(dirname "$(command -v xrootd)")
+	grep -qs http_multi "$bin"/../lib64/libXrdHttpTPC-*.so "$bin"/../lib/libXrdHttpTPC-*.so ||
+		skip "this XRootD has no pull in blocks"
+}
+
+# logged EVENT: the lines the destination logged for that event
+logged() {
+	grep "TPC_PullRequest: event=$1," "$BATS_TEST_TMPDIR/xrootd_dst.log"
+}
+
+# The number of GET requests for the file that the source has answered.
+source_gets() {
+	source_stats | sed 's/^gets=\([0-9]*\).*/\1/'
+}
+
+# The number of answers in which the source applied a fault.
+source_faults() {
+	curl --silent "${SRC_URL}/_stats" | python3 -c '
+import json, sys
+print(sum(1 for r in json.load(sys.stdin) if r.get("fault")))'
+}
+
+# requests_within FIRST LAST: the GET requests the source had for ranges
+# inside the bytes FIRST to LAST of the file, in the order they came.  One a
+# line: the range asked for, the status, the bytes of body sent, the fault.
+requests_within() {
+	curl --silent "${SRC_URL}/_stats" | python3 -c '
+import json, re, sys
+first, last = int(sys.argv[1]), int(sys.argv[2])
+for r in sorted(json.load(sys.stdin), key=lambda r: r["start"]):
+    m = re.fullmatch(r"bytes=(\d+)-(\d+)", r.get("range") or "")
+    if r["method"] == "GET" and m and first <= int(m.group(1)) and int(m.group(2)) <= last:
+        print(m.group(1) + "-" + m.group(2), r["status"], r["sent"], r["fault"] or "none")' "$1" "$2"
+}
+
+# counter NAME: one counter of the set http_tpc in the summary statistics of
+# the destination.  ("a" asks for all the sets.)
+counter() {
+	# XROOTD_WRAPPER: what a build with a sanitizer needs in front of its programs.
+	${XROOTD_WRAPPER:-} xrdfs "root://localhost:${DST_PORT}" query stats a | tr '<' '\n' |
+		sed -n '/^stats id="http_tpc">/,/^\/stats>/p' | sed -n "s/^$1>//p" | head -1
 }
 
 # Whether the destination computes a checksum while it writes a file.

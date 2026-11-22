@@ -79,7 +79,7 @@ baseline_threads() {
 @test "a failure in one stream stops the others and gives the cause" {
 	local baseline began
 
-	start_destination
+	TPC_RETRY=1 start_destination
 	baseline=$(baseline_threads)
 
 	# The source is slow, so every stream is in the middle of a block when
@@ -158,7 +158,7 @@ baseline_threads() {
 # libcurl calls such a transfer a success: it must not count as a block.
 @test "an answer that is neither a success nor an error fails the pull with its status" {
 	start_destination
-	pull_and_classify "/f/${SIZE}/t?fault=status&code=304&times=1&at=$((200 * MIB))" file_dst "$SIZE" "$STREAMS"
+	pull_and_classify "/f/${SIZE}/t?fault=status&code=304&at=$((200 * MIB))" file_dst "$SIZE" "$STREAMS"
 	[[ "$outcome" == failure ]] || fail "the pull did not fail: $message"
 	[[ "$message" == *"status code 304"* ]] || fail "the verdict does not give the status: $message"
 	assert_destination_alive

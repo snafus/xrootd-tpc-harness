@@ -26,7 +26,8 @@
 # In the development container: docker/dev.sh test [quick|full]
 #
 # Tests that fail today because of a known defect are listed in
-# known-failures.txt.  The run succeeds when exactly those tests fail.  A new
+# known-failures.txt for the sequential mode, and in known-failures-blocks.txt
+# for the blocks mode.  The run succeeds when exactly those tests fail.  A new
 # failure is an error, and so is a listed test that now passes: remove it
 # from the list in the commit that fixes it.
 set -uo pipefail
@@ -52,6 +53,9 @@ else
 fi
 SUITES=(matrix.bats faults.bats ordering.bats checksum.bats markers.bats setup-failure.bats status.bats)
 CHECKSUM_SUITES=(matrix.bats faults.bats)
+# The suites of the blocks mode only; they skip their tests on an XRootD
+# that does not have the mode.
+BLOCKS_SUITES=(blocks.bats threads.bats checksum-modes.bats retry.bats)
 status=0
 began=$SECONDS
 
@@ -112,8 +116,12 @@ functional() {
 	fi
 }
 
-grep -vE '^(#|$)' "$HERE/known-failures.txt" | sort >"$LOG/known"
+# use_known FILE: the list of known failures for the runs that follow.
+use_known() {
+	grep -vE '^(#|$)' "$HERE/$1" | sort >"$LOG/known"
+}
 
+use_known known-failures.txt
 functional "functional ($MODE)" bats "${SUITES[@]}"
 if [[ "$MODE" == full && -n "$(comm -23 "$LOG/known" "$LOG/ran")" ]]; then
 	echo "  LISTED IN known-failures.txt BUT NOT A TEST:"
@@ -125,6 +133,19 @@ fi
 # every pull that succeeds must also have stored the right checksum.
 if [[ "$MODE" == full ]]; then
 	TPC_CHECKSUM=1 functional "with real-time checksums" bats-cksrt "${CHECKSUM_SUITES[@]}"
+fi
+
+# The same suites, and those of the mode itself, on a destination that
+# carries out multi-stream pulls in blocks.  It has its own known failures.
+if grep -qs http_multi "$(dirname "$(command -v xrootd)")"/../lib*/libXrdHttpTPC-*.so; then
+	use_known known-failures-blocks.txt
+	TPC_MODE=blocks functional "blocks mode ($MODE)" bats-blocks "${SUITES[@]}" "${BLOCKS_SUITES[@]}"
+	if [[ "$MODE" == full ]]; then
+		TPC_MODE=blocks TPC_CHECKSUM=1 functional "blocks, real-time checksums" bats-blocks-cksrt "${CHECKSUM_SUITES[@]}"
+	fi
+else
+	step "blocks mode"
+	echo "skipped (this XRootD has no pull in blocks)"
 fi
 
 # -- upstream TPC tests -------------------------------------------------------

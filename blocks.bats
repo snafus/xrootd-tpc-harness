@@ -13,10 +13,7 @@ readonly SIZE=$((400 * MIB + 4321))
 readonly BLOCK=$((32 * MIB))
 
 setup() {
-	local bin
-	bin=$(dirname "$(command -v xrootd)")
-	grep -qs http_multi "$bin"/../lib64/libXrdHttpTPC-*.so "$bin"/../lib/libXrdHttpTPC-*.so ||
-		skip "this XRootD has no pull in blocks"
+	require_blocks_mode
 	cd "$BATS_TEST_TMPDIR"
 	launch_source
 }
@@ -25,38 +22,8 @@ teardown() {
 	stop_servers
 }
 
-# start_blocks [HTTP_MULTI LINES]: a destination in blocks mode with blocks of
-# exactly 32 MiB, so that the test file is 13 blocks, written 4 MiB at a time.
-start_blocks() {
-	TPC_MODE=blocks TPC_BLOCK_SIZE="32m 32m" TPC_WRITE_SIZE=4m TPC_MULTI=${1:-} launch_destination
-}
-
-# logged EVENT: the lines the destination logged for that event
-logged() {
-	grep "TPC_PullRequest: event=$1," "$BATS_TEST_TMPDIR/xrootd_dst.log"
-}
-
 destination_threads() {
 	find "/proc/$(awk '{ print }' "$BATS_TEST_TMPDIR/xrootd_dst.pid")/task" -mindepth 1 -maxdepth 1 | wc -l
-}
-
-# The number of GET requests for the file that the source has answered.
-source_gets() {
-	source_stats | sed 's/^gets=\([0-9]*\).*/\1/'
-}
-
-# The number of answers in which the source applied a fault.
-source_faults() {
-	curl --silent "${SRC_URL}/_stats" | python3 -c '
-import json, sys
-print(sum(1 for r in json.load(sys.stdin) if r.get("fault")))'
-}
-
-# counter NAME: one counter of the set http_tpc in the summary statistics of
-# the destination.  ("a" asks for all the sets.)
-counter() {
-	xrdfs "root://localhost:${DST_PORT}" query stats a | tr '<' '\n' |
-		sed -n '/^stats id="http_tpc">/,/^\/stats>/p' | sed -n "s/^$1>//p" | head -1
 }
 
 # -- settings -----------------------------------------------------------------
@@ -85,7 +52,7 @@ counter() {
 		fail "the blocks were not fetched by 4 streams"
 	[[ "$(source_gets)" == 13 ]] || fail "the source answered $(source_gets) requests, 13 expected"
 	[[ "$(logged TRANSFER_SUCCESS)" =~ rate_MBps=[0-9]+\.[0-9] ]] || fail "no rate in the success line"
-	[[ "$(logged TRANSFER_SUCCESS)" == *"bytes_transferred=${SIZE}, tpc_status=200; mode=blocks, workers=4, blocks=13, seconds="* ]] ||
+	[[ "$(logged TRANSFER_SUCCESS)" == *"bytes_transferred=${SIZE}, tpc_status=200; mode=blocks, workers=4, blocks=13, retries=0, seconds="* ]] ||
 		fail "the success line is not as expected: $(logged TRANSFER_SUCCESS)"
 }
 
@@ -123,10 +90,12 @@ refuses_setting() {
 	refuses_setting "http_multi.streems 4" "http_multi.streems"
 	refuses_setting "http_multi.mode blocks now" "value too many"
 	refuses_setting "http_multi.source_check maybe" "http_multi.source_check"
+	refuses_setting "http_multi.retry 0" "http_multi.retry"
+	refuses_setting "http_multi.retry 5 2 3" "http_multi.retry"
 }
 
 @test "every http_multi directive is accepted with good values" {
-	TPC_MODE= TPC_MULTI=$'http_multi.mode blocks\nhttp_multi.max_streams 8 16\nhttp_multi.block_size 32m 10g\nhttp_multi.write_size 4m\nhttp_multi.source_check full\nhttp_multi.retry 5 10' \
+	TPC_MODE= TPC_MULTI=$'http_multi.mode blocks\nhttp_multi.max_streams 8 16\nhttp_multi.block_size 32m 10g\nhttp_multi.write_size 4m\nhttp_multi.source_check full\nhttp_multi.retry 5 10 20' \
 		launch_destination
 	grep -q "at most 8 streams a request and 16 stream threads in the server; blocks of $((32 * MIB)) to $((10240 * MIB)) bytes; writes of $((4 * MIB)) bytes" \
 		"$BATS_TEST_TMPDIR/xrootd_dst.log" || fail "the settings are not the ones given"
@@ -270,12 +239,15 @@ blocks_of_size() {
 }
 
 # -- failures -----------------------------------------------------------------
+#
+# What a failure does and says.  The retry of a block is turned off in the
+# tests whose fault would be cured by it; retry.bats has the tests of the retry.
 
 @test "a failed pull leaves whole blocks from the start, and no hole" {
 	local left
 
 	# Two streams; the request for the block at 192 MiB breaks after 1 MB.
-	start_blocks
+	start_blocks "http_multi.retry 1"
 	pull_and_classify "/f/${SIZE}/t?fault=drop&after=1000000&at=$((200 * MIB))" file_dst "$SIZE" 2
 	[[ "$outcome" == failure ]] || fail "the pull did not fail: $message"
 
@@ -293,9 +265,10 @@ blocks_of_size() {
 }
 
 @test "a failure names the stream and the block, to the client and in the log" {
-	start_blocks
+	start_blocks "http_multi.retry 1"
 	pull_and_classify "/f/${SIZE}/t?fault=status&code=503&times=1&at=$((200 * MIB))" file_dst "$SIZE" 4
 	assert_failed_because "Remote side failed with status code 503"
+	[[ "$message" != *"attempts"* ]] || fail "the verdict counts attempts although there was one: $message"
 	[[ "$message" =~ stream\ [1-4]\ of\ 4,\ block\ bytes\ $((6 * BLOCK))-$((7 * BLOCK - 1)) ]] ||
 		fail "the verdict does not name the stream and the block: $message"
 	[[ "$(logged STREAM_FAIL)" == *"block=$((6 * BLOCK))-$((7 * BLOCK - 1)), received=0, cause=status 503"*"; stopping the other streams" ]] ||
@@ -310,7 +283,7 @@ blocks_of_size() {
 
 	# Every stream gets 1 MB and then nothing.  The first stream found
 	# stalled fails the pull; no block was complete, so nothing is left.
-	start_blocks
+	start_blocks "http_multi.retry 1"
 	TPC_MAX_TIME=60 pull_and_classify "/f/${SIZE}/t?fault=stall&after=1000000&secs=60" file_dst "$SIZE" 4
 	assert_failed_because "no bytes have been received from the source"
 	# tpc.timeout is 6 s in the test configuration.
@@ -332,7 +305,7 @@ blocks_of_size() {
 stalled_stream() {
 	local after=$1 limit=$2 done idle
 
-	start_blocks
+	start_blocks "http_multi.retry 1"
 	TPC_MAX_TIME=90 pull_and_classify "/f/${SIZE}/t?fault=stall&after=${after}&secs=80&times=1&at=$((200 * MIB))&pace=$((4 * MIB))" file_dst "$SIZE" 4
 	assert_failed_because "no bytes have been received from the source"
 	[[ "$message" =~ in\ ${limit}\ seconds\;\ stream\ [1-4]\ of\ 4,\ block\ bytes\ $((6 * BLOCK))-$((7 * BLOCK - 1)) ]] ||
@@ -427,6 +400,7 @@ changed_source() {
 	for name in pulls_single pulls_sequential pulls_in_blocks in_blocks_succeeded in_blocks_failed \
 		in_blocks_blocks_done in_blocks_bytes stream_threads streams_cut_by_request_limit \
 		streams_cut_by_server_limit stalled_requests stalled_pulls source_changed cut_backs \
+		in_blocks_requests_retried in_blocks_succeeded_after_retry in_blocks_failed_retries_used_up \
 		cut_back_failures thread_start_failures sequential_for_marking sequential_for_ec; do
 		[[ "$(counter "$name")" == 0 ]] || fail "$name is '$(counter "$name")' before any pull"
 	done

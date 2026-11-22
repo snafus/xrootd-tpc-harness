@@ -2,9 +2,13 @@
 # when exactly these tests fail.  The commit that fixes a defect removes its
 # lines.  The identifiers refer to the assessment (multistream-assessment.md).
 #
+# This list is for the sequential mode, the default.  The blocks mode has its
+# own, known-failures-blocks.txt.
+#
 # The list matches branch tpc-dev-v6.2.1 of XRootD after the fixes of B1, B2, B3, B5, B7, B9 and B10.
 
-# A1: one transient error on one range loses the whole copy (Stage 3)
+# A1: one transient error on one range loses the whole copy.  By decision the
+# sequential mode gets no retry: the blocks mode has it.
 survives one connection reset in the middle of a range
 survives one connection closed in the middle of a range
 survives one 503 answer

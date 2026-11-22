@@ -109,7 +109,8 @@ done
 several_streams_fail_on() {
 	local code=$1
 
-	pull_and_classify "/f/${SIZE}/t?fault=status&code=${code}&times=1&at=$((20 * MIB))" file_dst "$SIZE" "$STREAMS"
+	# For every request of that range: the blocks mode asks again.
+	pull_and_classify "/f/${SIZE}/t?fault=status&code=${code}&at=$((20 * MIB))" file_dst "$SIZE" "$STREAMS"
 	assert_failed_because "status code ${code}"
 	[[ "$(logged_failure)" == *"tpc_status=${code}"* ]] ||
 		fail "the log does not give the status: $(logged_failure)"
@@ -127,7 +128,7 @@ done
 
 @test "4 streams: the pull fails when the source answers 204 for one range" {
 	# Caught earlier, as an answer that is not the range asked for.
-	pull_and_classify "/f/${SIZE}/t?fault=status&code=204&times=1&at=$((20 * MIB))" file_dst "$SIZE" "$STREAMS"
+	pull_and_classify "/f/${SIZE}/t?fault=status&code=204&at=$((20 * MIB))" file_dst "$SIZE" "$STREAMS"
 	assert_failed_because "did not return the requested range"
 	assert_destination_alive
 }

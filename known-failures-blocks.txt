@@ -1,0 +1,5 @@
+# Tests that fail today in the blocks mode (TPC_MODE=blocks) because of a
+# known defect, by name.  See known-failures.txt for how the list is used.
+#
+# The list matches branch tpc-blocks-v6.2.1 of XRootD with the retry of a block.
+# It is empty: the four tests of defect A1 pass in this mode.

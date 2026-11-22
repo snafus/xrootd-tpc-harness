@@ -2,10 +2,15 @@
 
 # What a multi-stream pull does when the source misbehaves.
 #
-# Every test checks the property that must hold today: the pull ends with a
+# Every test checks the property that must always hold: the pull ends with a
 # verdict, never calls a wrong file a success, and leaves the destination
-# running.  Tests named "survives ..." also expect the pull to succeed; that
-# needs the per-range retry which is not written yet.
+# running.
+#
+# The two modes differ in what they make of a fault that the source makes
+# once.  The sequential mode has no retry: the pull fails, and the tests named
+# "survives ..." are known failures there.  The blocks mode (TPC_MODE=blocks)
+# asks again for the part of the block that is missing, unless the fault is
+# one that asking again is known not to cure; retry.bats has its tests.
 
 load helper.bash
 
@@ -26,6 +31,18 @@ pull_with_fault() {
 	pull_and_classify "/f/${SIZE}/t?$1" file_dst "$SIZE" "$STREAMS"
 }
 
+# assert_failed_or_retried TEXT: after a fault that the source made once and
+# that a retry cures.  The sequential mode fails the pull and says why; the
+# blocks mode has asked again and has the file.
+assert_failed_or_retried() {
+	if blocks_mode; then
+		assert_pull_succeeded
+		[[ "$(logged BLOCK_RETRY | wc -l)" == 1 ]] || fail "$(logged BLOCK_RETRY | wc -l) retries logged, 1 expected"
+	else
+		assert_failed_because "$1"
+	fi
+}
+
 @test "no fault: the reference pull succeeds" {
 	pull_with_fault "fault=none"
 	assert_pull_succeeded
@@ -39,6 +56,8 @@ pull_with_fault() {
 	assert_destination_alive
 }
 
+# Not retried in either mode: a source that answers a range with the whole
+# file does not serve ranges.
 @test "safe when the source ignores Range once" {
 	pull_with_fault "fault=norange&times=1&at=$((20 * MIB))"
 	assert_failed_because "did not return the requested range"
@@ -52,13 +71,13 @@ pull_with_fault() {
 
 @test "safe when the source answers with another range than asked" {
 	pull_with_fault "fault=wrongrange&times=1&at=$((20 * MIB))"
-	assert_failed_because "did not return the requested range"
+	assert_failed_or_retried "did not return the requested range"
 	assert_destination_alive
 }
 
 @test "safe when the source answers with a shorter range than asked" {
 	pull_with_fault "fault=short&by=1000&times=1&at=$((20 * MIB))"
-	assert_failed_because "did not return the requested range"
+	assert_failed_or_retried "did not return the requested range"
 	assert_destination_alive
 }
 
@@ -72,7 +91,7 @@ pull_with_fault() {
 
 @test "safe when the body of one range is shorter than the range" {
 	pull_with_fault "fault=chunked&by=1000&times=1&at=$((20 * MIB))"
-	assert_failed_because "bytes for the range"
+	assert_failed_or_retried "bytes for the range"
 	assert_destination_alive
 }
 
@@ -82,6 +101,8 @@ pull_with_fault() {
 	assert_destination_alive
 }
 
+# Not retried in either mode: the source does not keep to the range it
+# announced.
 @test "safe when the body of one range is longer than the range" {
 	pull_with_fault "fault=chunked&by=-1000&times=1&at=$((20 * MIB))"
 	assert_failed_because "bytes for the range"

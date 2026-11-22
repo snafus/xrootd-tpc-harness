@@ -27,8 +27,13 @@ python3, curl and getfattr.
 | `setup-failure.bats` | The destination answers with a complete error response when it cannot prepare a multi-stream pull. The failure is made by `shims/no_duphandle.c`, loaded in front of libcurl; needs a C compiler, skipped without one. |
 | `storage.bats` | Observations of the storage under the destination, written to a report file: space used during a copy, what a failed copy and a killed server leave, and rates. Not part of `run.sh`. |
 | `storage-test.sh` | One command to test a storage (for example a CephFS mount) with the installed XRootD: the suites of `run.sh full`, the block-write passes when the build has them, and `storage.bats`. Collects the results in one archive. |
-| `run.sh` | Runs the quick or the full suite and compares the failures with `known-failures.txt`. |
-| `known-failures.txt` | Tests that fail today because of a known defect. |
+| `blocks.bats` | The multi-stream pull in blocks (`http_multi.mode blocks`): its settings and limits, what it logs and tells the client, what a failed pull leaves, the stall check of a stream, the check that the source file stays the same, the counters. |
+| `threads.bats` | The stream threads of the blocks mode: they exist during a pull and end with it, on a failure and when the client goes away. |
+| `checksum-modes.bats` | The stored real-time checksum for each way of pulling, and after a failed pull. |
+| `retry.bats` | The retry of a block in the blocks mode: that a stream asks again for the missing part only, how many tries a block gets, what is not retried, and what the log, the client and the counters are told. |
+| `run.sh` | Runs the quick or the full suite in the sequential mode and, when the XRootD in use has it, in the blocks mode, and compares the failures with the known ones of each. |
+| `known-failures.txt` | Tests that fail today in the sequential mode because of a known defect. |
+| `known-failures-blocks.txt` | The same for the blocks mode. |
 | `bdp/measure.sh` | Throughput of a pull over an emulated long path (delay and rate limit), by number of streams. |
 | `docker/` | AlmaLinux 9 build and test container, and `dev.sh` to drive it. |
 
@@ -88,8 +93,9 @@ above an `@test`, or `--tags slow` for a generated test. Tag a test when it
 takes more than about two seconds.
 
 Some tests fail today because of defects that are not fixed yet. They are
-listed in `known-failures.txt`, and `run.sh` succeeds when exactly those tests
-fail. A new failure is reported as an error. So is a listed test that now
+listed in `known-failures.txt` for the sequential mode and in
+`known-failures-blocks.txt` for the blocks mode, and `run.sh` succeeds when
+exactly those tests fail. A new failure is reported as an error. So is a listed test that now
 passes: the commit that fixes a defect removes its lines from the list.
 
 ## What the tests assert

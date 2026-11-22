@@ -11,7 +11,8 @@ Faults are selected per request with query parameters of the source URL, e.g.
     http://host:port/f/67108864/t1?fault=drop&after=1000000&times=1
 
     fault=none        behave correctly (default)
-    fault=status      answer GET with the HTTP status given by code= (default 503)
+    fault=status      answer GET with the HTTP status given by code= (default 503);
+                      retry_after=N adds a Retry-After header of N seconds
     fault=drop        send after= bytes of the body, then reset the connection
                       (rst=0: close it cleanly instead)
     fault=stall       send after= bytes, then stay silent for secs= seconds
@@ -31,7 +32,9 @@ Faults are selected per request with query parameters of the source URL, e.g.
     fault=short       answer 206 for a range by= bytes shorter than asked
     fault=chunked     answer 206 with the right Content-Range but a chunked body
                       and no Content-Length; the body is by= bytes shorter than
-                      the range (negative: longer; default 0, a correct answer)
+                      the range (negative: longer; default 0, a correct answer);
+                      end=0 sends the whole body and closes the connection
+                      without the last, empty chunk
     fault=corrupt     flip one bit of the byte at file offset at=
     fault=close       answer correctly but close the connection afterwards
     fault=proxied     answer a request for the whole file correctly, but with status
@@ -45,6 +48,9 @@ Faults are selected per request with query parameters of the source URL, e.g.
 Selectors restrict the GET requests a fault applies to:
 
     times=N           only the first N matching requests (default: all of them)
+    then=FAULT        once the fault has been applied times= times, the next
+                      matching requests get this other fault, then_times= of
+                      them (default 1): for a fault that is met by a retry
     at=OFFSET         only requests whose range contains this file offset
     conn=N            only requests on the N-th connection used for this URL
 
@@ -196,6 +202,10 @@ class Handler(BaseHTTPRequestHandler):
                 return False
             count = State.counters.get(key, 0)
             if 0 <= times <= count:
+                # The fault is used up; a second one may follow it.
+                if "then" in query and count < times + int(query.get("then_times", 1)):
+                    State.counters[key] = count + 1
+                    return query["then"]
                 return False
             State.counters[key] = count + 1
         return True
@@ -303,13 +313,16 @@ class Handler(BaseHTTPRequestHandler):
             ranged = True
 
         active = fault != "none" and self.armed(key, query, start, end)
+        if isinstance(active, str):
+            fault, active = active, True
         if active:
             record["fault"] = fault
 
         if active and fault == "status":
             code = int(query.get("code", 503))
             record["status"] = code
-            self.reply(code, body=b"injected failure\n")
+            extra = [("Retry-After", query["retry_after"])] if "retry_after" in query else []
+            self.reply(code, extra, body=b"injected failure\n")
             return
 
         if active and fault == "late":
@@ -414,7 +427,9 @@ class Handler(BaseHTTPRequestHandler):
                 ahead = sent / rate - (time.time() - began)
                 if ahead > 0:
                     time.sleep(ahead)
-        if chunked:
+        if chunked and query.get("end", "1") == "0":
+            self.abort(reset=False)
+        elif chunked:
             self.wfile.write(b"0\r\n\r\n")
 
 

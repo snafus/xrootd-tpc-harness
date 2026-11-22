@@ -16,7 +16,9 @@ load helper.bash
 setup() {
 	cd "$BATS_TEST_TMPDIR"
 	launch_source
-	launch_destination dst-cksrt.cfg
+	# Without the retry of a block: the tests of a failed pull here are of
+	# what the failure leaves.  retry.bats checks the checksum after a retry.
+	TPC_RETRY=1 launch_destination dst-cksrt.cfg
 }
 
 teardown() {
