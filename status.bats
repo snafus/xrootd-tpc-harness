@@ -62,10 +62,25 @@ assert_nothing_stored() {
 		fail "the source did not answer 203"
 }
 
-@test "one stream: an error status still fails with that status" {
-	pull_and_classify "/f/${SIZE}/t?fault=status&code=503" file_dst "$SIZE" 1
+# An error status must be named to the client and in the log, also where the
+# HTTP library ends the request on it before the status line is handed to the
+# server (libcurl 7.61.1 of EL8, with the option that fails a request on an
+# error status).
+one_stream_fails_with_status() {
+	pull_and_classify "$1" file_dst "$SIZE" 1
 	assert_failed_because "status code 503"
 	assert_nothing_stored file_dst
+	[[ "$(logged_failure)" == *"tpc_status=503"* ]] ||
+		fail "the log does not give the status: $(logged_failure)"
+}
+
+@test "one stream: an error status still fails with that status" {
+	one_stream_fails_with_status "/f/${SIZE}/t?fault=status&code=503"
+}
+
+@test "one stream: an error status after a redirect fails with that status" {
+	# The status of the redirection is not the one to report.
+	one_stream_fails_with_status "/r/${SRC_PORT}/f/${SIZE}/t?fault=status&code=503"
 }
 
 # -- one stream: a status that brings no file -------------------------------
@@ -105,6 +120,10 @@ for code in 304 300 302 305; do
 	bats_test_function --description "${STREAMS} streams: the pull fails when the source answers ${code} for one range" \
 		-- several_streams_fail_on "$code"
 done
+
+@test "4 streams: the pull fails with the status when the source answers 503 for one range" {
+	several_streams_fail_on 503
+}
 
 @test "4 streams: the pull fails when the source answers 204 for one range" {
 	# Caught earlier, as an answer that is not the range asked for.
