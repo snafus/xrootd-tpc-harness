@@ -30,9 +30,12 @@
 #             its packets (the fq queue discipline); the whole delay is then
 #             applied on the way back, so the round-trip time is the same.
 #             Needs QUEUE_MS; LOSSES must be 0.
-#   BLOCKS    block sizes of the block-write test build, in MiB, "auto" for
-#             one block per stream, 0 for the present model (default "0")
-#   WRITES    write sizes of the block-write test build, in MiB (default "16")
+#   BLOCKS    block sizes in MiB, "auto" for one block per stream, 0 for the
+#             sequential mode (default "0").  With TPC_MODE=blocks they are
+#             set with http_multi.block_size on the production branch, and
+#             "default" stands for its default bounds (256 MiB to 4 GiB);
+#             without it they are for the block-write test build
+#   WRITES    write sizes in MiB (default "16")
 #   REPEAT    number of runs of each case (default 1)
 #   TUNED_MB  largest socket buffer of the "tuned" setting, in MB (default 256)
 #   TLS       1: the destination pulls over HTTPS (default 0).  A certificate
@@ -238,6 +241,15 @@ launch() { # NAMESPACE NAME PORT
 	chown -R "$USER_NAME" "$WORK"
 	cp "$HERE/mirage.cfg" "$WORK/server.cfg"
 	[[ "$TLS" == 1 ]] && make_tls
+	# The blocks mode of the production branch is set in the configuration of
+	# the destination.  Block 0 leaves the server in the sequential mode.
+	if [[ "${TPC_MODE:-}" == blocks && "$ns" == dst && "${EXP_BLOCK:-0}" != 0 ]]; then
+		local bounds="${EXP_BLOCK}m ${EXP_BLOCK}m"
+		[[ "$EXP_BLOCK" == default ]] && bounds="256m 4g"
+		[[ "$EXP_BLOCK" == auto ]] && bounds="256m 1t"
+		printf 'http_multi.mode blocks\nhttp_multi.block_size %s\nhttp_multi.write_size %sm\n' \
+			"$bounds" "${EXP_WRITE:-16}" >>"$WORK/server.cfg"
+	fi
 	(cd "$WORK" && as_user "$ns" env RUN="$WORK" NAME="$name" PORT="$port" \
 		XRD_TPC_EXP_BLOCK_MIB="${EXP_BLOCK:-0}" XRD_TPC_EXP_WRITE_MIB="${EXP_WRITE:-16}" \
 		XRD_TPC_EXP_CURL_BUFFER_KIB="$CURL_BUFFER_KIB" \
