@@ -68,7 +68,9 @@ esac
 step() { printf '%-28s ' "$1"; }
 
 # -- unit tests ---------------------------------------------------------------
+# XRootD 6.2.2 moved its tests and renamed the programs.
 units=(xrdhttptpc-unit-tests xrdhttptpc-stream-unit-tests)
+[[ -x "$XROOTD_BUILD/bin/tests-unit-xrdhttptpc" ]] && units=(tests-unit-xrdhttptpc tests-unit-xrdhttptpc-stream)
 [[ -n "$XROOTD_BUILD" ]] || { units=(); step "unit tests"; echo "skipped (XROOTD_BUILD is not set)"; }
 for binary in "${units[@]}"; do
 	step "$binary"
